@@ -4,6 +4,7 @@ import WebKit
 
 struct WebView: UIViewRepresentable {
     @ObservedObject var model: WebViewModel
+    var adBlockEnabled: Bool
 
     func makeUIView(context: Context) -> WKWebView {
         let userContentController = WKUserContentController()
@@ -11,6 +12,28 @@ struct WebView: UIViewRepresentable {
             WeakScriptMessageHandler(delegate: context.coordinator),
             name: "themeColor"
         )
+        userContentController.add(
+            WeakScriptMessageHandler(delegate: context.coordinator),
+            name: "adBlocked"
+        )
+
+        if adBlockEnabled {
+            userContentController.addUserScript(
+                WKUserScript(
+                    source: Self.adBlockerStartScript,
+                    injectionTime: .atDocumentStart,
+                    forMainFrameOnly: false
+                )
+            )
+            userContentController.addUserScript(
+                WKUserScript(
+                    source: Self.adBlockerEndScript,
+                    injectionTime: .atDocumentEnd,
+                    forMainFrameOnly: true
+                )
+            )
+        }
+
         userContentController.addUserScript(
             WKUserScript(
                 source: Self.themeAndResponsiveScript,
@@ -48,20 +71,281 @@ struct WebView: UIViewRepresentable {
         )
         webView.scrollView.refreshControl = refreshControl
 
+        context.coordinator.adBlockEnabled = adBlockEnabled
         context.coordinator.bind(webView: webView, model: model)
         DispatchQueue.main.async {
             model.webView = webView
         }
 
-        webView.load(URLRequest(url: WebViewModel.homeURL))
+        if adBlockEnabled {
+            Self.compileAndAttachRules(to: userContentController) {
+                webView.load(URLRequest(url: WebViewModel.homeURL))
+            }
+        } else {
+            webView.load(URLRequest(url: WebViewModel.homeURL))
+        }
+
         return webView
     }
 
-    func updateUIView(_ uiView: WKWebView, context: Context) {}
+    func updateUIView(_ uiView: WKWebView, context: Context) {
+        guard context.coordinator.adBlockEnabled != adBlockEnabled else { return }
+        context.coordinator.adBlockEnabled = adBlockEnabled
+
+        let controller = uiView.configuration.userContentController
+        controller.removeAllUserScripts()
+        controller.removeAllContentRuleLists()
+
+        if adBlockEnabled {
+            controller.addUserScript(
+                WKUserScript(
+                    source: Self.adBlockerStartScript,
+                    injectionTime: .atDocumentStart,
+                    forMainFrameOnly: false
+                )
+            )
+            controller.addUserScript(
+                WKUserScript(
+                    source: Self.adBlockerEndScript,
+                    injectionTime: .atDocumentEnd,
+                    forMainFrameOnly: true
+                )
+            )
+        }
+        controller.addUserScript(
+            WKUserScript(
+                source: Self.themeAndResponsiveScript,
+                injectionTime: .atDocumentEnd,
+                forMainFrameOnly: true
+            )
+        )
+
+        if adBlockEnabled {
+            Self.compileAndAttachRules(to: controller) {
+                uiView.reload()
+            }
+        } else {
+            uiView.reload()
+        }
+    }
 
     func makeCoordinator() -> Coordinator {
-        Coordinator(model: model)
+        Coordinator(model: model, adBlockEnabled: adBlockEnabled)
     }
+
+    // MARK: - Native WebKit Content Blocker Rules
+
+    private static let contentRuleListIdentifier = "HispaSexyAdBlocker_v1"
+
+    private static let contentRulesJSON = """
+    [
+      {
+        "trigger": {
+          "url-filter": ".*",
+          "load-type": ["third-party"],
+          "resource-type": ["script", "popup"],
+          "if-domain": ["*hispasexy.org"]
+        },
+        "action": {
+          "type": "block"
+        }
+      },
+      {
+        "trigger": {
+          "url-filter": "^https?://([^/]*\\\\.)?(hispasexy\\\\.org|ajax\\\\.googleapis\\\\.com|cdnjs\\\\.cloudflare\\\\.com|cdn\\\\.jsdelivr\\\\.net|challenges\\\\.cloudflare\\\\.com|hcaptcha\\\\.com|recaptcha\\\\.net|gstatic\\\\.com|google\\\\.com/recaptcha)/",
+          "if-domain": ["*hispasexy.org"]
+        },
+        "action": {
+          "type": "ignore-previous-rules"
+        }
+      },
+      {
+        "trigger": {
+          "url-filter": "https?://[^/]*hispasexy\\\\.org/buttons/(porngames|spicybox|pornjourney|.*300\\\\.gif|.*728\\\\.gif)"
+        },
+        "action": {
+          "type": "block"
+        }
+      },
+      {
+        "trigger": {
+          "url-filter": "https?://([^/]*\\\\.)?(wpadmngr\\\\.com|adcdnx\\\\.com|diagramjawlineunhappy\\\\.com|pecannerous\\\\.com|aj2532\\\\.bid|trifledloto\\\\.com|premiumvertising\\\\.com|szicohcnf\\\\.com|ldbjbcfwghpw\\\\.com|d2j042cj1421wi\\\\.cloudfront\\\\.net|exoclick\\\\.com|realsrv\\\\.com|magsrv\\\\.com|tsyndicate\\\\.com|juicyads\\\\.com|trafficjunky\\\\.net|trafficfactory\\\\.biz|popads\\\\.net|popcash\\\\.net|propellerads\\\\.com|hilltopads\\\\.net|clickadu\\\\.com|adsterra\\\\.com|doubleclick\\\\.net|googlesyndication\\\\.com)/"
+        },
+        "action": {
+          "type": "block"
+        }
+      }
+    ]
+    """
+
+    private static func compileAndAttachRules(
+        to controller: WKUserContentController,
+        completion: @escaping () -> Void
+    ) {
+        WKContentRuleListStore.default().compileContentRuleList(
+            forIdentifier: contentRuleListIdentifier,
+            encodedContentRuleList: contentRulesJSON
+        ) { ruleList, _ in
+            DispatchQueue.main.async {
+                if let ruleList {
+                    controller.add(ruleList)
+                }
+                completion()
+            }
+        }
+    }
+
+    // MARK: - DOM & Popunder Blocker Scripts
+
+    private static let adBlockerStartScript = """
+    (function() {
+        try {
+            window.open = function() { return null; };
+        } catch (e) {}
+
+        var hideCSS = [
+            'ins, #banner, #banner-img { display: none !important; }',
+            'a[href*="porngames."], a[href*="spicy-box."], a[href*="pornjourney."], a[href*="flirtbate."], a[href*="clickmeporn."], a[href*="mistrezz."], a[href*="peachi."], a[href*="redvideo."], a[href*="spicyranked."], a[href*="razdevai."], a[href*="allyourdolls."], a[href*="crano."], a[href*="bunnyagent."], a[href*="bongacams."], a[href*="rabbitscams."], a[href*="maxmix."], a[href*="thepornmap."], a[href*="jerkmate."], a[href*="nsfw.tools"], a[href*="bingoporno."], a[href*="ghanahookup."], a[href*="xporn-gifs."], a[href*="mrlsexdoll."], a[href*="rosetoyofficial"] { display: none !important; }',
+            'img[src*="/buttons/porngames"], img[src*="/buttons/spicybox"], img[src*="/buttons/pornjourney"], img[src*="300.gif"], img[src*="728.gif"] { display: none !important; }'
+        ].join('\\n');
+
+        var style = document.createElement('style');
+        style.id = 'hs-adblock-css';
+        style.textContent = hideCSS;
+        (document.head || document.documentElement).appendChild(style);
+    })();
+    """
+
+    private static let adBlockerEndScript = """
+    (function() {
+        var AD_HOSTS = [
+            'porngames.', 'spicy-box.', 'pornjourney.', 'flirtbate.', 'clickmeporn.',
+            'mistrezz.', 'peachi.', 'redvideo.', 'spicyranked.', 'razdevai.',
+            'allyourdolls.', 'crano.', 'bunnyagent.', 'bongacams.', 'rabbitscams.',
+            'maxmix.', 'thepornmap.', 'jerkmate.', 'nsfw.tools', 'bingoporno.',
+            'ghanahookup.', 'xporn-gifs.', 'mrlsexdoll.', 'rosetoyofficial',
+            'wpadmngr.com', 'adcdnx.com', 'diagramjawlineunhappy.com', 'pecannerous.com',
+            'aj2532.bid', 'trifledloto.com', 'premiumvertising.com', 'szicohcnf.com',
+            'ldbjbcfwghpw.com', 'exoclick.com', 'realsrv.com', 'magsrv.com', 'tsyndicate.com'
+        ];
+
+        function isAdHref(href) {
+            if (!href) return false;
+            var lower = href.toLowerCase();
+            for (var i = 0; i < AD_HOSTS.length; i++) {
+                if (lower.indexOf(AD_HOSTS[i]) !== -1) return true;
+            }
+            return false;
+        }
+
+        function notifyRemoved(count) {
+            if (count > 0 && window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.adBlocked) {
+                window.webkit.messageHandlers.adBlocked.postMessage(count);
+            }
+        }
+
+        function cleanAds() {
+            var removed = 0;
+
+            // 1. Remove <ins> ad slots and external ad scripts
+            document.querySelectorAll('ins, script[src*="wpadmngr"], script[src*="adcdnx"], script[src*="trifledloto"], script[src*="pecannerous"], script[src*="aj2532"], script[src*="diagramjawlineunhappy"]').forEach(function(el) {
+                el.remove();
+                removed++;
+            });
+
+            // 2. Remove banner wrapper divs containing "Anúnciate" / "Advertise on Hispasexy" or ad GIFs
+            document.querySelectorAll('div, table').forEach(function(box) {
+                if (!box.parentNode) return;
+                var style = box.getAttribute('style') || '';
+                var cls = box.className || '';
+                var text = (box.innerText || '').trim();
+
+                // Sponsored links box (pink border #FFA6C5 with external ad links and no board links)
+                if (style.indexOf('#FFA6C5') !== -1 || style.indexOf('FFA6C5') !== -1) {
+                    var links = box.querySelectorAll('a[href]');
+                    var adLinks = 0;
+                    var hasBoardLink = false;
+                    links.forEach(function(a) {
+                        var h = a.getAttribute('href') || '';
+                        if (isAdHref(h)) adLinks++;
+                        if (h.indexOf('/reglas/') !== -1 || h.indexOf('/mx/') !== -1 || h.indexOf('/ar/') !== -1) hasBoardLink = true;
+                    });
+                    if (adLinks >= 2 && !hasBoardLink) {
+                        box.remove();
+                        removed++;
+                        return;
+                    }
+                }
+
+                // Banner container (300px / 728px / 900px or "Anúnciate")
+                var hasAdvertiseLink = false;
+                box.querySelectorAll('a[href*="/contacto/"]').forEach(function(a) {
+                    var t = (a.textContent || '').toLowerCase();
+                    if (t.indexOf('anúnciate') !== -1 || t.indexOf('advertise') !== -1) {
+                        hasAdvertiseLink = true;
+                    }
+                });
+
+                var hasAdBanner = false;
+                box.querySelectorAll('a[href], img[src]').forEach(function(el) {
+                    var val = el.getAttribute('href') || el.getAttribute('src') || '';
+                    if (isAdHref(val) || val.indexOf('porngames') !== -1 || val.indexOf('spicybox') !== -1 || val.indexOf('pornjourney') !== -1) {
+                        hasAdBanner = true;
+                    }
+                });
+
+                if (box.tagName === 'DIV' && (hasAdvertiseLink || (hasAdBanner && (style.indexOf('300px') !== -1 || style.indexOf('728px') !== -1 || style.indexOf('900px') !== -1 || cls.indexOf('moculto') !== -1 || cls.indexOf('mvisible') !== -1)))) {
+                    if (text.length < 300) {
+                        box.remove();
+                        removed++;
+                        return;
+                    }
+                }
+            });
+
+            // 3. Remove any stray ad anchor/image elements outside user posts
+            document.querySelectorAll('a[href]').forEach(function(a) {
+                if (a.closest('blockquote, .postMessage, .postbody')) return;
+                if (isAdHref(a.getAttribute('href'))) {
+                    var parent = a.parentElement;
+                    a.remove();
+                    removed++;
+                    if (parent && parent.tagName === 'DIV' && parent.children.length === 0 && (parent.textContent || '').trim() === '') {
+                        parent.remove();
+                    }
+                }
+            });
+
+            // 4. Neutralize invisible fixed click-jacking overlays injected by popunder scripts
+            document.querySelectorAll('body > div, body > a, body > iframe').forEach(function(el) {
+                if (el.id === 'banner' || el.className === 'navbar-mobile') return;
+                var cs = getComputedStyle(el);
+                if (cs.position === 'fixed') {
+                    var z = parseInt(cs.zIndex, 10) || 0;
+                    var rect = el.getBoundingClientRect();
+                    if (z >= 999 && rect.width >= window.innerWidth * 0.8 && rect.height >= window.innerHeight * 0.8 && (el.innerText || '').trim() === '') {
+                        el.remove();
+                        removed++;
+                    }
+                }
+            });
+
+            notifyRemoved(removed);
+        }
+
+        cleanAds();
+        window.addEventListener('load', cleanAds);
+
+        if (typeof MutationObserver !== 'undefined' && document.body) {
+            var cleanTimer = null;
+            var adObserver = new MutationObserver(function() {
+                clearTimeout(cleanTimer);
+                cleanTimer = setTimeout(cleanAds, 120);
+            });
+            adObserver.observe(document.body, { childList: true, subtree: true });
+        }
+    })();
+    """
 
     private static let themeAndResponsiveScript = """
     (function() {
@@ -130,12 +414,27 @@ struct WebView: UIViewRepresentable {
 
     final class Coordinator: NSObject, WKNavigationDelegate, WKUIDelegate, WKScriptMessageHandler, WKDownloadDelegate {
         weak var webView: WKWebView?
+        var adBlockEnabled: Bool
         private weak var model: WebViewModel?
         private var observations: [NSKeyValueObservation] = []
         private var downloadDestinations: [ObjectIdentifier: URL] = [:]
 
-        init(model: WebViewModel) {
+        private static let blockedAdHostFragments = [
+            "porngames.", "spicy-box.", "pornjourney.", "flirtbate.", "clickmeporn.",
+            "mistrezz.", "peachi.", "redvideo.", "spicyranked.", "razdevai.",
+            "allyourdolls.", "crano.", "bunnyagent.", "bongacams.", "rabbitscams.",
+            "maxmix.", "thepornmap.", "jerkmate.", "nsfw.tools", "bingoporno.",
+            "ghanahookup.", "xporn-gifs.", "mrlsexdoll.", "rosetoyofficial",
+            "wpadmngr.com", "adcdnx.com", "diagramjawlineunhappy.com", "pecannerous.com",
+            "aj2532.bid", "trifledloto.com", "premiumvertising.com", "szicohcnf.com",
+            "ldbjbcfwghpw.com", "exoclick.com", "realsrv.com", "magsrv.com",
+            "tsyndicate.com", "juicyads.com", "trafficjunky.net", "popads.net",
+            "popcash.net", "propellerads.com", "hilltopads.net", "clickadu.com", "adsterra.com"
+        ]
+
+        init(model: WebViewModel, adBlockEnabled: Bool) {
             self.model = model
+            self.adBlockEnabled = adBlockEnabled
         }
 
         deinit {
@@ -195,6 +494,13 @@ struct WebView: UIViewRepresentable {
             _ userContentController: WKUserContentController,
             didReceive message: WKScriptMessage
         ) {
+            if message.name == "adBlocked", let count = message.body as? Int, count > 0 {
+                Task { @MainActor in
+                    model?.blockedAdsCount += count
+                }
+                return
+            }
+
             guard message.name == "themeColor", let rawColor = message.body as? String else {
                 return
             }
@@ -205,6 +511,11 @@ struct WebView: UIViewRepresentable {
                 model?.backgroundColor = color
                 model?.isDarkTheme = isDark
             }
+        }
+
+        private static func isBlockedAdURL(_ url: URL) -> Bool {
+            let absolute = url.absoluteString.lowercased()
+            return blockedAdHostFragments.contains { absolute.contains($0) }
         }
 
         private static func parseCSSColor(_ css: String) -> (Color, Bool)? {
@@ -290,6 +601,14 @@ struct WebView: UIViewRepresentable {
                 return
             }
 
+            if adBlockEnabled && Self.isBlockedAdURL(targetURL) {
+                Task { @MainActor in
+                    model?.blockedAdsCount += 1
+                }
+                decisionHandler(.cancel)
+                return
+            }
+
             if navigationAction.shouldPerformDownload {
                 decisionHandler(.download)
                 return
@@ -366,24 +685,41 @@ struct WebView: UIViewRepresentable {
             for navigationAction: WKNavigationAction,
             windowFeatures: WKWindowFeatures
         ) -> WKWebView? {
-            if navigationAction.targetFrame == nil {
-                if navigationAction.navigationType == .linkActivated,
-                   let host = navigationAction.request.url?.host?.lowercased(),
-                   host.hasSuffix("hispasexy.org") {
-                    webView.load(navigationAction.request)
+            guard navigationAction.targetFrame == nil else {
+                return nil
+            }
+
+            // Block script-triggered popunders and ad popups
+            if adBlockEnabled {
+                if navigationAction.navigationType != .linkActivated {
+                    Task { @MainActor in
+                        model?.blockedAdsCount += 1
+                    }
                     return nil
                 }
-
-                let popup = WKWebView(frame: .zero, configuration: configuration)
-                popup.allowsBackForwardNavigationGestures = true
-                popup.navigationDelegate = self
-                popup.uiDelegate = self
-                Task { @MainActor in
-                    model?.popupItem = PopupWebViewItem(webView: popup)
+                if let url = navigationAction.request.url, Self.isBlockedAdURL(url) {
+                    Task { @MainActor in
+                        model?.blockedAdsCount += 1
+                    }
+                    return nil
                 }
-                return popup
             }
-            return nil
+
+            if navigationAction.navigationType == .linkActivated,
+               let host = navigationAction.request.url?.host?.lowercased(),
+               host.hasSuffix("hispasexy.org") {
+                webView.load(navigationAction.request)
+                return nil
+            }
+
+            let popup = WKWebView(frame: .zero, configuration: configuration)
+            popup.allowsBackForwardNavigationGestures = true
+            popup.navigationDelegate = self
+            popup.uiDelegate = self
+            Task { @MainActor in
+                model?.popupItem = PopupWebViewItem(webView: popup)
+            }
+            return popup
         }
 
         func webViewDidClose(_ webView: WKWebView) {

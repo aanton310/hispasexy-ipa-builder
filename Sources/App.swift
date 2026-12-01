@@ -18,6 +18,7 @@ struct ContentView: View {
     @AppStorage("biometricLockEnabled") private var biometricLockEnabled = false
     @AppStorage("privacyBlurEnabled") private var privacyBlurEnabled = true
     @AppStorage("hideStatusBar") private var hideStatusBar = false
+    @AppStorage("adBlockEnabled") private var adBlockEnabled = true
     @AppStorage("floatingButtonOnLeft") private var floatingButtonOnLeft = false
     @AppStorage("floatingButtonYRatio") private var floatingButtonYRatio = 0.78
 
@@ -32,7 +33,7 @@ struct ContentView: View {
             model.backgroundColor
                 .ignoresSafeArea()
 
-            WebView(model: model)
+            WebView(model: model, adBlockEnabled: adBlockEnabled)
                 .ignoresSafeArea()
 
             if model.isLoading {
@@ -73,7 +74,8 @@ struct ContentView: View {
                 lockManager: lockManager,
                 biometricLockEnabled: $biometricLockEnabled,
                 privacyBlurEnabled: $privacyBlurEnabled,
-                hideStatusBar: $hideStatusBar
+                hideStatusBar: $hideStatusBar,
+                adBlockEnabled: $adBlockEnabled
             )
             .presentationDetents([.medium, .large])
             .presentationDragIndicator(.visible)

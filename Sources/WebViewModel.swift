@@ -31,6 +31,7 @@ final class WebViewModel: ObservableObject {
     @Published var isDarkTheme = false
     @Published var popupItem: PopupWebViewItem?
     @Published var shareItem: ShareableFileItem?
+    @Published var blockedAdsCount = 0
 
     func goBack() {
         webView?.goBack()

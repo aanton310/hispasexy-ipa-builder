@@ -8,6 +8,7 @@ struct QuickMenuSheet: View {
     @Binding var biometricLockEnabled: Bool
     @Binding var privacyBlurEnabled: Bool
     @Binding var hideStatusBar: Bool
+    @Binding var adBlockEnabled: Bool
 
     @Environment(\.dismiss) private var dismiss
 
@@ -81,6 +82,17 @@ struct QuickMenuSheet: View {
                 }
 
                 Section("Privacidad y pantalla") {
+                    Toggle(isOn: $adBlockEnabled) {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Label("Bloquear publicidad y popups", systemImage: "shield.lefthalf.filled")
+                            if model.blockedAdsCount > 0 {
+                                Text("\(model.blockedAdsCount) elementos bloqueados en esta sesión")
+                                    .font(.caption2)
+                                    .foregroundStyle(.secondary)
+                            }
+                        }
+                    }
+
                     Toggle(isOn: Binding(
                         get: { biometricLockEnabled },
                         set: { newValue in
